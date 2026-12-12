@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"strings"
+	"sync"
 )
 
 type KVEngine struct {
 	storage map[string]string
 	f       *os.File
+	mu      sync.Mutex
 }
 
 func main() {
@@ -19,21 +22,39 @@ func main() {
 		log.Fatal(err)
 	}
 	defer f.Close()
-	kve1 := KVEngine{make(map[string]string), f}
-	if err = kve1.Load(); err != nil {
+	db := &KVEngine{storage: make(map[string]string), f: f}
+	if err = db.Load(); err != nil {
 		log.Fatal(err)
 	}
-	scanner := bufio.NewScanner(os.Stdin)
+	ln, err := net.Listen("tcp", ":6379")
+	if err != nil {
+		log.Fatal(err)
+	}
 	for {
-		fmt.Print(">")
-		if !scanner.Scan() {
-			scanner.Err()
-			break
+		conn, err := ln.Accept()
+		if err != nil {
+			log.Println(err)
+			continue
 		}
-		reply, quit := kve1.exec(scanner.Text())
-		fmt.Print(reply)
+		go serve(db, conn)
+	}
+}
+func serve(db *KVEngine, conn net.Conn) {
+	defer conn.Close()
+	scanner := bufio.NewScanner(conn)
+	for {
+		if _, err := conn.Write([]byte(">")); err != nil {
+			return
+		}
+		if !scanner.Scan() {
+			return
+		}
+		reply, quit := db.exec(scanner.Text())
 		if quit {
-			break
+			return
+		}
+		if _, err := conn.Write([]byte(reply)); err != nil {
+			return
 		}
 	}
 }
@@ -70,6 +91,8 @@ func (e *KVEngine) exec(s string) (reply string, quit bool) {
 	if len(fields) == 0 {
 		return "", false
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	switch fields[0] {
 	case "GET":
 		if len(fields) != 2 {

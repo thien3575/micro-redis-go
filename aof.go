@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
+
+const maxChunk = 64 << 20
 
 func encodeFrame(cmd byte, key string, value string) []byte {
 	var frame []byte
@@ -38,12 +41,18 @@ func readChunk(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	bufflen := binary.LittleEndian.Uint32(lenbuff[:])
+	if bufflen > maxChunk {
+		return nil, fmt.Errorf("độ dài %d vượt mức cho phép", bufflen)
+	}
 	buff := make([]byte, bufflen)
 	_, err = io.ReadFull(r, buff)
 	return buff, err
 }
 
 func (e *KVEngine) Load() error {
+	if _, err := e.f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
 	var buff [1]byte
 	for {
 		safeCur, err := e.f.Seek(0, io.SeekCurrent)
@@ -62,7 +71,10 @@ func (e *KVEngine) Load() error {
 		}
 		var key []byte
 		if key, err = readChunk(e.f); err != nil {
-			return e.f.Truncate(safeCur)
+			if isTorn(err) {
+				return e.f.Truncate(safeCur)
+			}
+			return err
 		}
 		if buff[0] == 0 {
 			delete(e.storage, string(key))
@@ -70,9 +82,15 @@ func (e *KVEngine) Load() error {
 		}
 		var value []byte
 		if value, err = readChunk(e.f); err != nil {
-			return e.f.Truncate(safeCur)
+			if isTorn(err) {
+				return e.f.Truncate(safeCur)
+			}
+			return err
 		}
 		e.storage[string(key)] = string(value)
 	}
 
+}
+func isTorn(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
