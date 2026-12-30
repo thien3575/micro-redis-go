@@ -10,7 +10,7 @@ A small Redis-like key-value server written in Go, built to learn networking, co
 - Recovers after a crash, including a half-written last record
 
 ## Run
-Requires Go 1.19+.
+Requires Go 1.27.4+.
 
 ```
 go run .

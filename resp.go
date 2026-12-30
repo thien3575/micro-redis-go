@@ -33,6 +33,9 @@ func ReadCommand(Rbuf *bufio.Reader) ([]string, error) {
 	}
 	text := line[:len(line)-2]
 	arrayLen, err := strToIntRESP(text)
+	if arrayLen > maxArgs {
+		return nil, fmt.Errorf("%w: exceeded 64 commands", errProtocol)
+	}
 	if err != nil {
 		return nil, err // log was implemented in the function
 	}
@@ -53,6 +56,9 @@ func ReadCommand(Rbuf *bufio.Reader) ([]string, error) {
 		}
 		text := line[:len(line)-2]
 		dataLen, err := strToIntRESP(text) //moi fix den day
+		if dataLen > maxBulkLen {
+			return nil, fmt.Errorf("%w: exceeded 1MB", errProtocol)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -130,9 +136,6 @@ func strToIntRESP(s string) (int, error) {
 			return 0, fmt.Errorf("%w: not digits", errProtocol)
 		}
 		res = res*10 + int(j-'0')
-		if res > maxArgs {
-			return 0, fmt.Errorf("%w: exceeded 64 commands", errProtocol)
-		}
 	}
 	if s[0] == '0' && res != 0 {
 		return 0, fmt.Errorf("%w: redundant zeros in the start", errProtocol)

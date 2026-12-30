@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"strings"
 )
 
 type KVEngine struct {
@@ -66,12 +67,13 @@ func serve(db *KVEngine, conn net.Conn) {
 	}
 }
 
-var badArgs = StringRESP(true, "ERR n") //??
+var badArgs = StringRESP(true, "ERR wrong number of arguments")
 
 func (e *KVEngine) exec(cmd []string) []byte {
+	op := strings.ToUpper(cmd[0])
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch cmd[0] {
+	switch op {
 	case "PING":
 		return StringRESP(false, "PONG")
 	case "GET":
