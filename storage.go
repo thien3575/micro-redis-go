@@ -2,11 +2,12 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
-	"strings"
 	"sync"
 )
 
@@ -39,79 +40,99 @@ func main() {
 		go serve(db, conn)
 	}
 }
+
 func serve(db *KVEngine, conn net.Conn) {
 	defer conn.Close()
-	scanner := bufio.NewScanner(conn)
+	r := bufio.NewReader(conn)
+	w := bufio.NewWriter(conn)
 	for {
-		if _, err := conn.Write([]byte(">")); err != nil {
+		cmd, err := ReadCommand(r)
+		if err != nil {
+			if errors.Is(err, errProtocol) {
+				w.Write(StringRESP(true, fmt.Sprintf("ERR %s", err.Error())))
+				w.Flush()
+			} else if !errors.Is(err, io.EOF) {
+				log.Printf("Lost connection: %s", err.Error())
+			}
 			return
 		}
-		if !scanner.Scan() {
-			return
+		if len(cmd) == 0 {
+			continue
 		}
-		reply, quit := db.exec(scanner.Text())
-		if quit {
-			return
-		}
-		if _, err := conn.Write([]byte(reply)); err != nil {
-			return
+		w.Write(db.exec(cmd))
+		if r.Buffered() == 0 {
+			w.Flush()
 		}
 	}
-}
-func (e *KVEngine) get(key string) string {
-	s, ok := e.storage[key]
-	if ok {
-		return fmt.Sprintf(">%s\n", s)
-	}
-	return ("Invalid Key\n")
 }
 
-func (e *KVEngine) set(key string, value string) string {
-	if (e.AppendLog(encodeFrame(1, key, value))) != nil {
-		return ">Failed\n"
-	}
-	e.storage[key] = value
-	return ">Ok\n"
-}
+var badArgs = StringRESP(true, "ERR n") //??
 
-func (e *KVEngine) del(key string) string {
-	_, ok := e.storage[key]
-	if !ok {
-		return ">Failed\n"
-	}
-	if e.AppendLog(encodeFrame(0, key, "")) != nil {
-		return ">Failed\n"
-	}
-	delete(e.storage, key)
-	return ">Ok\n"
-}
-
-func (e *KVEngine) exec(s string) (reply string, quit bool) {
-	fields := strings.Fields(s)
-	if len(fields) == 0 {
-		return "", false
-	}
+func (e *KVEngine) exec(cmd []string) []byte {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch fields[0] {
+	switch cmd[0] {
+	case "PING":
+		return StringRESP(false, "PONG")
 	case "GET":
-		if len(fields) != 2 {
-			return "Invalid command!\n", false
+		if len(cmd) != 2 {
+			return badArgs
 		}
-		return e.get(fields[1]), false
+		v, ok := e.get(cmd[1])
+		if !ok {
+			return NullBulkStringRESP()
+		}
+		resp, err := BulkStringRESP([]byte(v))
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		return resp
 	case "SET":
-		if len(fields) != 3 {
-			return "Invalid command!\n", false
+		if len(cmd) != 3 {
+			return badArgs
 		}
-		return e.set(fields[1], fields[2]), false
+		if err := e.set(cmd[1], cmd[2]); err != nil {
+			log.Fatalf("Failed to write log:%v", err)
+		}
+		return StringRESP(false, "OK")
 	case "DEL":
-		if len(fields) != 2 {
-			return "Invalid command!\n", false
+		if len(cmd) != 2 {
+			return badArgs
 		}
-		return e.del(fields[1]), false
-	case "EXIT":
-		return "", true
+		deleted, err := e.del(cmd[1])
+		if err != nil {
+			log.Fatalf("Failed to write log:%v", err)
+		}
+		if deleted {
+			return IntRESP(1)
+		}
+		return IntRESP(0)
 	default:
-		return "Invalid command!\n", false
+		return StringRESP(true, "ERR unknown command")
 	}
+}
+
+func (e *KVEngine) get(key string) (string, bool) {
+	v, ok := e.storage[key]
+	return v, ok
+}
+
+func (e *KVEngine) set(key string, value string) error {
+	if err := (e.AppendLog(encodeFrame(1, key, value))); err != nil {
+		return err
+	}
+	e.storage[key] = value
+	return nil
+}
+
+func (e *KVEngine) del(key string) (bool, error) {
+	_, ok := e.storage[key]
+	if !ok {
+		return false, nil
+	}
+	if err := e.AppendLog(encodeFrame(0, key, "")); err != nil {
+		return false, err
+	}
+	delete(e.storage, key)
+	return true, nil
 }
